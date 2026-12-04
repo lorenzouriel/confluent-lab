@@ -1,0 +1,362 @@
+schema_version: "1.0"
+domain: confluent
+file_type: cost-dimensions-spec
+last_validated: "2026-12-04"
+source: "docs.confluent.io billing dimensions pages; www.confluent.io/pricing (primary, web fetch)"
+
+# Confluent Cloud Cost Dimensions
+#
+# WHAT THIS FILE IS: the billable dimensions of the services this lab uses, each with its
+# unit of measure, and the published rate WHERE ONE WAS ACTUALLY VERIFIED.
+#
+# WHAT THIS FILE IS NOT: a rate card. Confluent publishes most rates only on the interactive
+# pricing page, varying by cloud and region. Every `rate` below carries a `status` field.
+# Treat `unverified` as "do not budget on this number" -- go read the pricing page.
+#
+# Rates were last checked 2026-12-04. Rates move; dimensions and units move far less.
+# When re-validating, re-check `rate` and `rate_status` and leave `unit` alone unless the
+# docs genuinely changed.
+
+rate_status_legend:
+  verified: "Figure read verbatim from an authoritative Confluent page on the date above."
+  indicative: "Figure appears only in a docs worked example, is region-dependent, or is hedged
+    with 'starting at'. Usable as an order of magnitude, never as a quote."
+  unverified: "Confluent documents the DIMENSION and the UNIT but publishes no figure on the
+    pages fetched. Do not assume, do not interpolate from a sibling tier."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 1. Kafka cluster (Basic tier -- this lab's spine)
+# ─────────────────────────────────────────────────────────────────────────────
+
+kafka_cluster:
+  tier: Basic
+  sizing_unit:
+    name: eCKU
+    definition: >
+      "An Elastic Confluent Unit for Kafka (eCKU) is the unit of throughput capacity for
+      Basic, Standard, Enterprise, and Freight clusters. Unlike CKUs for Dedicated clusters,
+      eCKUs scale elastically -- the cluster automatically adjusts capacity based on your usage."
+    status: verified
+    note: >
+      Basic clusters are not resized by the operator. They shrink and expand automatically,
+      so eCKU is a capacity ceiling and a billing basis, not a dial you set.
+
+  capacity_per_ecku:
+    status: verified
+    ingress_mbps: 5
+    egress_mbps: 15
+    partitions_pre_replication: 30
+    compactable_partitions_pre_replication: 30
+    client_connections: 20
+    connection_attempts_per_second: 5
+    requests_per_second: 100
+
+  cluster_ceiling:
+    status: verified
+    max_ecku: 50
+    ingress_mbps: 250
+    egress_mbps: 750
+    partitions_pre_replication: 1500
+    compactable_partitions_pre_replication: 1500
+    client_connections: 1000
+
+  dimensions:
+    - name: cluster base / eCKU-hour
+      unit: "$ per eCKU-hour"
+      rate: null
+      rate_status: unverified
+    - name: partition
+      unit: "$ per partition-hour"
+      rate: null
+      rate_status: unverified
+      note: "Partition count is the dimension most easily inflated by accident in this lab --
+        every Flink DISTRIBUTED BY ... INTO n BUCKETS creates n partitions."
+    - name: storage
+      unit: "$ per GB-hour"
+      rate: null
+      rate_status: unverified
+      offset: >
+        Enabling Tableflow removes the Kafka storage REPLICATION charge: "When you enable
+        Tableflow, you aren't charged for Kafka storage replication, which can give you up to
+        ~67% effective savings." (verified)
+    - name: ingress / egress
+      unit: "$ per GB"
+      rate: null
+      rate_status: unverified
+
+  cost_relevant_limits:
+    - "Basic supports no Cluster Linking as a destination and no in-cluster RBAC -- see
+      concepts/confluent-cloud-platform.md. Neither is a cost dimension, but both drive the
+      tier choice that sets every rate above."
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 2. Tableflow (Kafka topic -> Iceberg)
+# ─────────────────────────────────────────────────────────────────────────────
+
+tableflow:
+  billing_basis: >
+    "Tableflow is billed on two dimensions: per topic-hour and Gigabytes (GB)-processed."
+  billing_basis_status: verified
+
+  dimensions:
+    - name: topic-hour
+      unit: "$ per topic-hour"
+      rate: null
+      rate_status: unverified
+      definition: >
+        "The per topic-hour charge is assessed for each topic and each hour that you have
+        Tableflow enabled. This charge covers the active management of services for dataflow,
+        monitoring, and securing connections to external query and catalog systems."
+      format_note: >
+        Charged once per topic regardless of table format: "If you enable a topic for both
+        formats, you're only charged once for the overall topic, not per format." (verified)
+
+    - name: data processed
+      unit: "$ per GB processed"
+      rate: null
+      rate_status: unverified
+      definition: >
+        "GB-processed is measured as the amount of data that is read by Tableflow. This includes
+        the data processed to perform the initial materialization of your Kafka data, and the
+        data processed to perform compaction."
+      applies_to: all tables
+
+    - name: index data processed
+      unit: "$ per GB processed"
+      rate: null
+      rate_status: unverified
+      applies_to: upsert tables only
+      definition: >
+        "GB processed has two components: data processed, which applies to all tables, and index
+        data processed, which applies only to upsert tables."
+      why_it_matters: >
+        "When using the upsert write mode, you're also charged for index-related processing,
+        which recurs and scales with the index size of the table." (verified)
+
+        This is the dimension most easily missed when budgeting. It is RECURRING and it SCALES
+        WITH TABLE SIZE, so an upsert table's cost does not plateau the way an append table's
+        does. Added 2026-10-16 per release notes. Because Tableflow's write mode is DERIVED from
+        cleanup.policy + changelog.mode and cannot be set directly, the only lever on this cost
+        is the layer's changelog mode -- see concepts/tableflow.md.
+      corroboration:
+        tier: SECONDARY
+        quote: "Compacting and merging may increase Tableflow processing cost compared to append
+          mode, due to the extra data rewriting."
+        source: "confluent.io/blog/tableflow-delta-lake-unity-catalog-azure/"
+
+  adjacent_charges:
+    note: "Not Tableflow dimensions, but they land on the same bill."
+    confluent_managed_storage:
+      applies_when: "Tableflow writes to Confluent Managed Storage rather than your own bucket."
+      dimensions:
+        - { name: storage, unit: "$ per GB stored", rate: null, rate_status: unverified }
+        - { name: data transfer, unit: "$ per GB", rate: null, rate_status: unverified,
+            note: "Free to destinations in the same region as the source Kafka cluster;
+              other destinations may be charged. (verified)" }
+        - { name: requests, unit: "$ per request", rate: null, rate_status: unverified,
+            note: "GET charged per-request; POST/PUT charged per-request. (verified)" }
+    byos:
+      applies_when: "Tableflow writes to your own S3 bucket (this lab's choice)."
+      note: >
+        You pay AWS directly for S3 storage, requests and egress. Confluent does not bill these.
+        This moves spend off the Confluent credit budget and onto the AWS account -- which means
+        a Confluent-only cost guardrail will not see it. Budget S3 separately.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 3. Confluent Cloud for Apache Flink
+# ─────────────────────────────────────────────────────────────────────────────
+
+flink:
+  sizing_unit:
+    name: CFU
+    expansion: "Confluent Units for Flink"
+    definition: '"A CFU is a logical unit of processing power."'
+    status: verified
+
+  billing_basis: >
+    CFUs consumed by RUNNING STATEMENTS, metered per minute, reported in CFU-hours --
+    explicitly "not for the size of the pool".
+  billing_basis_status: verified
+
+  dimensions:
+    - name: CFU-hour
+      unit: "$ per CFU-hour"
+      rate: 0.21
+      rate_status: indicative
+      rate_note: >
+        $0.21/CFU-hour (= $0.0035/CFU-minute) appears ONLY in a docs worked example and is
+        region-dependent. Indicative, not a rate card. Verify on the pricing page before
+        committing a budget to it.
+
+  billing_mechanics:
+    status: verified
+    minimum_charge: "1 CFU-minute per statement"
+    max_cfu_per_pool: 50
+    max_cfu_per_statement: 50
+    max_cfu_note: >
+      1,000-CFU pools are in Limited Availability; the single-statement maximum stays 50.
+    max_cfu_setting: >
+      MAX_CFU caps spend on a pool. It can be raised but NEVER lowered -- so set it low at
+      creation. Fixing an over-generous MAX_CFU means replacing the pool.
+    idle_behaviour:
+      empty_pool: '"A compute pool without any running statements scales down to zero."'
+      foreground_statement: "No consumer for 5 minutes -> moves to STOPPED."
+      background_statement: >
+        NO DOCUMENTED IDLE-STOP -- BILLS CONTINUOUSLY. This is the single largest runaway-cost
+        risk in this lab: a forgotten background INSERT INTO keeps consuming CFUs until it is
+        explicitly stopped or the environment is destroyed.
+    state_limits: "500 GB soft / 1 TB hard per statement"
+    region_binding: >
+      A compute pool is region-bound; statements read and write only same-region topics.
+      Cross-region reads are forbidden, so a multi-region layout multiplies pools, not reach.
+
+  materialized_tables:
+    cost_profile: null
+    rate_status: unverified
+    note: >
+      No separate billing dimension is documented. Infer the CFUs of a continuously running
+      query, plus storage for the output topic. UNVERIFIED -- do not treat as free.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 4. Stream Governance
+# ─────────────────────────────────────────────────────────────────────────────
+
+stream_governance:
+  scope: "Environment-level attribute (stream_governance_config.package). Two packages only."
+  billing_basis: >
+    "Stream Governance billing depends on your package type and your schema and rule usage."
+  billing_basis_status: verified
+
+  dimensions:
+    - name: Stream Governance base
+      unit: "$ per hour (per environment)"
+      essentials:
+        rate: 0.0
+        rate_status: verified
+        quote: '"Essentials has no base charge." / "Starting at $0 cost per hour."'
+      advanced:
+        rate: 1.0
+        rate_status: indicative
+        quote: '"Advanced includes an hourly base charge." / "Starting at $1 per hour."'
+        rate_note: >
+          Note the hedge "starting at" -- treat $1/hour as a FLOOR, not a quote. It may vary by
+          cloud and region (UNVERIFIED). At $1/hour this is ~$720-744 per month per environment.
+        irreversibility_warning: >
+          CRITICAL COST FACT. "You can upgrade to an Advanced governance package, but it is not
+          possible to downgrade from Advanced to Essentials. The only option is to delete the
+          environment, and start over." The package and the Schema Registry cluster cannot be
+          deleted independently. So this hourly charge runs for the LIFE OF THE ENVIRONMENT.
+          Never enable Advanced in an environment you intend to keep. Put it in a disposable one.
+
+    - name: Schema Registry schema
+      unit: "$ per schema per hour"
+      status: verified
+      included:
+        essentials: 100
+        advanced: 20000
+      overage:
+        essentials:
+          rate: 0.002
+          rate_status: verified
+          quote: '"Pricing is $0.002 per schema per hour on Essentials after the first 100
+            free schemas."'
+        advanced:
+          rate: null
+          rate_status: unverified
+          note: >
+            The unit is documented; no figure is published. DO NOT assume it equals the
+            Essentials $0.002.
+      counting_rule: >
+        The count is SCHEMA VERSIONS, not subjects, and includes soft-deleted versions:
+        "if the subject customer-value has four schema versions and two are soft-deleted, the
+        schema count is still four." Versions created by Flink SQL, Connect and ksqlDB all
+        count. ksqlDB internals prefixed _confluent-ksql do not. (verified)
+      enforcement_asymmetry: >
+        Essentials enforces NO cap -- overage is billed. Advanced DOES enforce a cap: registration
+        fails with "HTTP 422 Schema Limit Exceeded". The cheap package degrades to a bill; the
+        expensive one degrades to a failure. (verified)
+
+        Precisely: the 422 fires off the cluster's EFFECTIVE LIMIT, which merely DEFAULTS to the
+        included count of 20,000. Confluent can approve a higher effective limit for an environment,
+        which then replaces the default cap. So 20,000 is a default, not an absolute ceiling.
+
+    - name: Stream Governance rule
+      unit: "$ per rule per hour"
+      rate: null
+      rate_status: unverified
+      applies_to: "Advanced only -- data rules do not exist on Essentials."
+      quote: >
+        "Data quality rules are billed per rule, per hour. For example, if you apply multiple
+        Client-Side Field Level Encryption encryption rules to the same schema, each rule is
+        billed separately."
+      discrepancy:
+        description: >
+          The billing docs say all data quality rules are billed per rule per hour, with
+          encryption given only as an EXAMPLE. The pricing page describes this dimension
+          narrowly, as encryption rules only: "Client-side encryption, available with Advanced,
+          is billed based on number of encryption rules ($/rule/hour)."
+        resolution: >
+          Treat the billing docs as governing. A plain (non-encryption) CEL data quality rule
+          is LIKELY billed, but this is UNVERIFIED.
+
+  unbilled_limits:
+    - name: exporters
+      included: { essentials: 10, advanced: 100 }
+      note: >
+        Exporters are a package LIMIT but NOT a billing dimension. What happens on exceeding
+        the count -- billed, blocked, or support request -- is UNVERIFIED.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 5. Lab budget model
+# ─────────────────────────────────────────────────────────────────────────────
+
+lab_budget:
+  constraint:
+    per_session_usd: 25
+    target_sessions: 16
+    total_usd: 400
+    source: "User-stated constraint for this lab, not a Confluent figure."
+
+  guardrail_design:
+    principle: >
+      Because most rates above are unverified, a budget guardrail for this lab CANNOT be built
+      by predicting spend from a rate card. It must be built on observed spend plus hard
+      resource ceilings that bound the worst case.
+    hard_ceilings:
+      - "MAX_CFU set low at pool creation -- it can never be lowered afterwards."
+      - "Stream Governance stays on Essentials in the persistent environment. Advanced only
+        ever in a separate, same-session, destroyed-at-teardown environment."
+      - "Tableflow enabled on a counted, explicit list of topics -- the topic-hour dimension
+        scales linearly with that list."
+      - "Partition counts kept deliberate: every Flink DISTRIBUTED BY ... INTO n BUCKETS buys
+        n partitions on a tier whose eCKU allows 30."
+      - "Ephemeral Terraform teardown per session is the primary cost control. A forgotten
+        BACKGROUND Flink statement is the one thing that bills continuously with no idle-stop."
+    watchdog_inputs:
+      - "Confluent Cloud billing API / cost endpoint for observed spend."
+      - "Running-statement inventory, to catch background statements left behind."
+      - "AWS S3 cost for the BYOS bucket -- invisible to any Confluent-side guardrail."
+
+  commitment_note: >
+    Stream Governance spend is drawable against a Confluent Cloud annual commitment, "across the
+    entire Confluent Cloud stack, including any Kafka cluster type, Connect, Flink, Stream
+    Governance, and Support." Not relevant to a credit-card lab, recorded for completeness.
+
+# ─────────────────────────────────────────────────────────────────────────────
+# 6. Re-validation checklist
+# ─────────────────────────────────────────────────────────────────────────────
+
+revalidation:
+  unverified_rates_to_chase:
+    - "Kafka Basic: eCKU-hour, partition-hour, storage GB-hour, ingress/egress GB rates."
+    - "Tableflow: $ per topic-hour; $ per GB processed; $ per GB index data processed."
+    - "Stream Governance: Advanced per-schema overage beyond 20,000; $ per rule per hour."
+    - "Flink: confirm $0.21/CFU-hour for the lab's actual region (currently indicative only)."
+    - "Whether the Advanced $1/hour base varies by cloud or region."
+  where: "https://www.confluent.io/confluent-cloud/pricing/ -- the interactive pricing page,
+    which is the only authoritative source for current figures."
+  related:
+    - "../concepts/confluent-cloud-platform.md"
+    - "../concepts/tableflow.md"
+    - "../concepts/cloud-flink.md"
+    - "../concepts/stream-governance.md"
